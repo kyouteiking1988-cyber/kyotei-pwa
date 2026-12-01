@@ -686,6 +686,7 @@ function viewReport() {
     <div class="sub">${esc(mvNote)}</div>
     <div class="grid">${mvCards}</div>
     ${evBlock}
+    ${bankReportBlock()}
     <h2 class="sec">固いレース TOP20</h2>
     ${todayFocus.filter((r) => r.focus === "solid").map(focusCard).join("") || "<div class='sub'>なし</div>"}
     <h2 class="sec">混戦 TOP20</h2>
@@ -758,6 +759,253 @@ function viewHistory(day) {
     ${list}`;
 }
 
+
+/* ========== 資金配分（仮想） ========== */
+const BANK_KEY = "kyotei-bank-v1";
+const BANK_KELLY = 0.5;    // ハーフケリー
+const BANK_RACE_CAP = 0.15; // 1レースの上限＝予算の15%
+const BANK_UNIT = 100;
+let ODDS = null;
+
+function bankPrefs() {
+  const d = { budget: 10000, scope: "all", ex: true, tri: true, excludeClosed: true, useOdds: true };
+  try {
+    const s = JSON.parse(localStorage.getItem(BANK_KEY) || "{}");
+    return Object.assign(d, s);
+  } catch (e) { return d; }
+}
+function bankSave(p) {
+  try { localStorage.setItem(BANK_KEY, JSON.stringify(p)); } catch (e) {}
+}
+function hhmm(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("ja-JP", { timeZone: "Asia/Tokyo", hour: "2-digit", minute: "2-digit", hour12: false }).format(d);
+  return parts;
+}
+function bankRaces(scope) {
+  const focus = (TODAY && TODAY.focus) || {};
+  const kinds = scope === "solid" ? ["solid"] : scope === "mixed" ? ["mixed"] : ["solid", "mixed"];
+  const out = [];
+  kinds.forEach((k) => (focus[k] || []).forEach((ref) => {
+    const r = lookupFocus(ref);
+    if (r) out.push({ r, klass: k });
+  }));
+  out.sort((a, b) => Date.parse(a.r.deadline_dt || 0) - Date.parse(b.r.deadline_dt || 0));
+  return out;
+}
+function bankBets(r, ex, tri) {
+  const out = [];
+  if (ex) (r.exacta_top3 || []).slice(0, 3).forEach((x) => out.push({ kind: "exacta", label: x.label || (x.combo || []).join("-"), p: +x.p || 0 }));
+  if (tri) (r.trifecta_top5 || []).slice(0, 5).forEach((x) => out.push({ kind: "trifecta", label: x.label || (x.combo || []).join("-"), p: +x.p || 0 }));
+  return out.filter((b) => b.p > 0);
+}
+// 各レースで使うオッズ。締切5分前以降は5分前に取れた分、それより前（または未取得）は最新取得分を暫定として使う。
+function bankPickOdds(r, now) {
+  const ent = ODDS && ODDS.races && ODDS.races[`${String(r.jcd).padStart(2, "0")}-${r.rno}`];
+  if (!ent) return null;
+  const dl = Date.parse(r.deadline_dt || "");
+  const t5 = ent.t5 || null;
+  let latest = ent.latest || null;
+  if (latest && latest.same_as_t5) latest = t5;
+  const after5 = Number.isFinite(dl) && now >= dl - 5 * 60000;
+  if (after5 && t5) return { snap: t5, kind: "t5", label: `オッズ取得 ${hhmm(t5.fetched_at)}（締切5分前）` };
+  if (after5 && latest) {
+    return { snap: latest, kind: "late", label: `5分前オッズは未取得。${hhmm(latest.fetched_at)}取得の最終オッズで代用` };
+  }
+  if (latest) return { snap: latest, kind: "prov", label: `暫定オッズ ${hhmm(latest.fetched_at)}取得（締切5分前より前の最新。5分前になると更新）` };
+  return null;
+}
+function bankAllocate(items, budget, useOdds) {
+  // items: [{key, bets:[{kind,label,p,odds?}], oddsSnap}]
+  const hasOdds = items.length > 0 && items.every((it) => it.oddsSnap);
+  const mode = useOdds && hasOdds ? "kelly" : "prop";
+  items.forEach((it) => it.bets.forEach((b) => {
+    b.stake = 0;
+    b.odds = null;
+    if (mode === "kelly") {
+      const m = it.oddsSnap[b.kind] || {};
+      b.odds = m[b.label] || null;
+    }
+  }));
+  const units = Math.floor(budget / BANK_UNIT);
+  if (mode === "kelly") {
+    items.forEach((it) => {
+      it.bets.forEach((b) => {
+        const o = b.odds, p = b.p;
+        b._raw = (o && o > 1 && p * o > 1) ? budget * BANK_KELLY * ((p * o - 1) / (o - 1)) : 0;
+      });
+      const tot = it.bets.reduce((s, b) => s + b._raw, 0);
+      const cap = budget * BANK_RACE_CAP;
+      if (tot > cap) it.bets.forEach((b) => { b._raw *= cap / tot; });
+    });
+    const grand = items.reduce((s, it) => s + it.bets.reduce((t, b) => t + b._raw, 0), 0);
+    if (grand > budget) items.forEach((it) => it.bets.forEach((b) => { b._raw *= budget / grand; }));
+    const allb = items.flatMap((it) => it.bets);
+    allb.forEach((b) => { b.stake = Math.floor(b._raw / BANK_UNIT + 0.5 + 1e-9) * BANK_UNIT; });
+    let over = allb.reduce((s, b) => s + b.stake, 0) - units * BANK_UNIT;
+    if (over > 0) {
+      const cand = allb.filter((b) => b.stake > 0).sort((a, b) => (a._raw - a.stake) - (b._raw - b.stake));
+      for (const b of cand) { if (over <= 0) break; b.stake -= BANK_UNIT; over -= BANK_UNIT; }
+    }
+  } else {
+    const all = items.flatMap((it) => it.bets);
+    const sp = all.reduce((s, b) => s + b.p, 0);
+    if (sp > 0 && units > 0) {
+      let used = 0;
+      all.forEach((b) => { b._u = Math.floor(units * b.p / sp + 1e-9); used += b._u; });
+      let left = units - used;
+      const order = [...all].sort((a, b) => b.p - a.p);
+      for (let i = 0; left > 0 && order.length; i++, left--) order[i % order.length]._u += 1;
+      all.forEach((b) => { b.stake = b._u * BANK_UNIT; });
+    }
+  }
+  return mode;
+}
+function bankChips(label) {
+  return String(label).split("-").map((n) => wakuChip(+n)).join('<span class="bk-dash">-</span>');
+}
+function bankCompute(prefs, now) {
+  const budget = Math.max(0, Math.floor((+prefs.budget || 0) / BANK_UNIT) * BANK_UNIT);
+  const all = bankRaces(prefs.scope);
+  const isClosed = (r) => { const t = Date.parse(r.deadline_dt || ""); return Number.isFinite(t) && t <= now; };
+  const live = prefs.excludeClosed ? all.filter((x) => !isClosed(x.r)) : all;
+  const items = live.map((x) => ({
+    race: x.r, klass: x.klass, key: `${x.r.jcd}-${x.r.rno}`,
+    bets: bankBets(x.r, prefs.ex, prefs.tri),
+    pick: bankPickOdds(x.r, now)
+  }));
+  items.forEach((it) => { it.oddsSnap = it.pick ? it.pick.snap : null; });
+  const mode = bankAllocate(items, budget, prefs.useOdds);
+  const closedItems = prefs.excludeClosed ? all.filter((x) => isClosed(x.r)) : [];
+  return { budget, mode, items, closedItems, nAll: all.length, isClosed };
+}
+
+function bankRaceCard(it, mode, closed) {
+  const r = it.race;
+  const stake = it.bets.reduce((s, b) => s + b.stake, 0);
+  const expRet = mode === "kelly" ? it.bets.reduce((s, b) => s + (b.odds ? b.stake * b.p * b.odds : 0), 0) : null;
+  const dInfo = deadlineInfo(r);
+  const rows = it.bets.map((b) => `<tr class="${b.stake ? "" : "zero"}">
+      <td>${b.kind === "exacta" ? "2連単" : "3連単"}</td><td>${bankChips(b.label)}</td>
+      <td class="num">${pct(b.p)}</td>
+      <td class="num">${mode === "kelly" ? (b.odds ? b.odds.toFixed(1) : "—") : ""}</td>
+      <td class="num amt">${b.stake ? b.stake.toLocaleString("ja-JP") + "円" : "0円"}</td></tr>`).join("");
+  const oddsHead = mode === "kelly" ? "<th>オッズ</th>" : "<th></th>";
+  const kind = it.klass === "mixed" ? "mixed" : "solid";
+  const pickLine = it.pick ? `<div class="bk-odds ${it.pick.kind}">${esc(it.pick.label)}</div>`
+    : `<div class="bk-odds none">オッズ未取得</div>`;
+  const sum = stake > 0
+    ? `<div class="bk-sum">投資 <b>${stake.toLocaleString("ja-JP")}円</b>${expRet != null ? ` ・ 期待払戻 <b>${Math.round(expRet).toLocaleString("ja-JP")}円</b> ・ 期待回収率（払戻÷投資）<b>${(expRet / stake * 100).toFixed(1)}%</b>` : ""}</div>`
+    : `<div class="bk-sum dim">${mode === "kelly" ? "期待値が1を超える買い目がないため見送り（0円）" : "配分なし"}</div>`;
+  return `<div class="card bk-card ${kind}${closed ? " closed" : ""}" data-go="#/v/${String(r.jcd).padStart(2, "0")}/r/${r.rno}">
+    <div class="row"><div class="title">${esc(r.venue)} ${r.rno}R ${badgeConf(r.confidence)}</div>
+      <div class="bk-dl"><span class="when">締切 ${esc(r.close || "")}</span> ${closed ? '<span class="clock done">締切済</span>' : (dInfo.text ? `<span class="clock ${dInfo.state}">${esc(dInfo.text)}</span>` : "")}</div></div>
+    <div class="sub">本命 ${wakuChip(r.honmei)} ${esc(honmeiNameOf(r))} ${badgeSource(r)}</div>
+    ${pickLine}
+    <table class="plain bk-tbl"><thead><tr><th>券種</th><th>買い目</th><th>的中確率</th>${oddsHead}<th>金額</th></tr></thead><tbody>${rows}</tbody></table>
+    ${sum}
+  </div>`;
+}
+
+function bankResultHTML(prefs) {
+  if (!TODAY) return `<div class="empty">予想データがまだありません</div>`;
+  const now = Date.now();
+  const c = bankCompute(prefs, now);
+  if (!c.nAll) return `<div class="empty">対象の注目レースがまだありません。朝の予想のあとに表示されます。</div>`;
+  if (!prefs.ex && !prefs.tri) return `<div class="empty">券種を1つ以上選んでください</div>`;
+  const total = c.items.reduce((s, it) => s + it.bets.reduce((t, b) => t + b.stake, 0), 0);
+  const nBuy = c.items.filter((it) => it.bets.some((b) => b.stake > 0)).length;
+  let expRet = null;
+  if (c.mode === "kelly") expRet = c.items.reduce((s, it) => s + it.bets.reduce((t, b) => t + (b.odds ? b.stake * b.p * b.odds : 0), 0), 0);
+  const nProv = c.items.filter((it) => it.pick && it.pick.kind !== "t5").length;
+  const nNoOdds = c.items.filter((it) => !it.pick).length;
+  let logic;
+  if (c.mode === "kelly") {
+    logic = `<b>配分ロジック: オッズ使用（ハーフケリー）</b>。各買い目の的中確率（モデルの2連単・3連単確率）とオッズから、期待値（確率×オッズ）が1を超える買い目だけに <code>予算×1/2×(確率×オッズ−1)/(オッズ−1)</code> を配分します。1レースの上限は予算の${Math.round(BANK_RACE_CAP * 100)}%、全体が予算を超えるときは比例して縮め、100円単位に四捨五入し、予算を超える分は丸め上げの大きい買い目から100円ずつ減らします。買い目は互いに独立とみなす近似です。期待値が1以下の買い目は0円なので、合計が予算に満たないことがあります。期待払戻・期待回収率は「モデルの確率が正しければ」という計算上の値で、実際の回収率とは一致しません（実績は「答え合わせ」で確認できます）。`;
+  } else {
+    const why = !prefs.useOdds ? "「オッズを使う」がオフ" : (c.items.length && nNoOdds ? `オッズ未取得のレースが${nNoOdds}件あるため` : "オッズ未取得のため");
+    logic = `<b>配分ロジック: 確率比例</b>（${why}）。各買い目の的中確率に比例して予算を割り振り、100円単位に丸めます。端数の100円は的中確率の高い買い目から1口ずつ足します。期待払戻と期待回収率はオッズがないので出しません。`;
+  }
+  const oddsNote = c.mode === "kelly" && nProv
+    ? `<div class="bk-warn">${nProv}レースは、締切5分前より前なので暫定オッズ（最新取得分）で計算しています。各レースの締切5分前に取得したオッズに自動で切り替わります。</div>` : "";
+  const closedNote = prefs.excludeClosed
+    ? (c.closedItems.length ? `締切済み${c.closedItems.length}レースは除外し、残り${c.items.length}レースに予算を再配分しています。` : "締切済みのレースはまだありません。")
+    : "締切済みも含めて配分しています（グレー表示）。";
+  const unused = c.budget - total;
+  const head = `<div class="card bk-total">
+    <div class="bk-big"><span>合計投資額</span><b>${total.toLocaleString("ja-JP")}円</b></div>
+    <div class="bk-kv"><span>予算</span><b>${c.budget.toLocaleString("ja-JP")}円</b><span>未使用</span><b>${unused.toLocaleString("ja-JP")}円</b></div>
+    <div class="bk-kv"><span>買うレース</span><b>${nBuy} / ${c.items.length}</b>
+      ${expRet != null && total > 0 ? `<span>期待払戻</span><b>${Math.round(expRet).toLocaleString("ja-JP")}円</b></div><div class="bk-kv"><span>期待回収率（払戻÷投資）</span><b>${(expRet / total * 100).toFixed(1)}%</b>` : ""}</div>
+    <div class="sub" style="margin-top:6px">${closedNote}</div>
+  </div>
+  <div class="bk-logic">${logic}</div>${oddsNote}`;
+  const cards = c.items.map((it) => bankRaceCard(it, c.mode, c.isClosed(it.race))).join("");
+  const closedCards = c.closedItems.map((x) => bankRaceCard({
+    race: x.r, klass: x.klass, bets: bankBets(x.r, prefs.ex, prefs.tri).map((b) => Object.assign(b, { stake: 0, odds: null })),
+    pick: bankPickOdds(x.r, now)
+  }, "prop", true)).join("");
+  return `${head}${cards || '<div class="empty">配分できるレースがありません（すべて締切済み）</div>'}
+    ${closedCards ? `<h2 class="sec">締切済み（配分から除外）</h2>${closedCards}` : ""}`;
+}
+
+function viewBank() {
+  const p = bankPrefs();
+  const scopeBtn = (v, l) => `<button type="button" data-bank-scope="${v}" class="${p.scope === v ? "on" : ""}">${l}</button>`;
+  const oddsMeta = ODDS && ODDS.races ? Object.values(ODDS.races).filter((x) => x.t5).length : 0;
+  return `<div class="bk-ctl card">
+      <label class="bk-lab" for="bankBudget">予算（円）</label>
+      <input id="bankBudget" type="number" inputmode="numeric" min="100" step="100" value="${esc(String(p.budget))}">
+      <div class="bk-lab" style="margin-top:10px">対象</div>
+      <div class="bk-seg">${scopeBtn("all", "注目40")}${scopeBtn("solid", "固い20")}${scopeBtn("mixed", "混戦20")}</div>
+      <div class="bk-lab" style="margin-top:10px">券種</div>
+      <label class="bk-chk"><input type="checkbox" id="bankEx" ${p.ex ? "checked" : ""}> 2連単 TOP3</label>
+      <label class="bk-chk"><input type="checkbox" id="bankTri" ${p.tri ? "checked" : ""}> 3連単 TOP5</label>
+      <div class="bk-lab" style="margin-top:10px">オプション</div>
+      <label class="bk-chk"><input type="checkbox" id="bankClosed" ${p.excludeClosed ? "checked" : ""}> 締切済みを除外して残り予算を再配分</label>
+      <label class="bk-chk"><input type="checkbox" id="bankUseOdds" ${p.useOdds ? "checked" : ""}> オッズがあれば使う（オフなら確率比例）</label>
+    </div>
+    <div id="bankResult">${bankResultHTML(p)}</div>
+    <div class="bk-note">これは仮想の資金配分です。実際の購入や損益を示すものではなく、的中や利益を保証しません。オッズは各レースの締切5分前に取得したもの（取得済み${oddsMeta}レース）を使い、締切5分前より前は最新取得分を暫定として使います。展示反映で本命・買い目が変わると、最新の予想で配分を計算し直します。回収率は 払戻÷投資 の%です。余裕資金の範囲で、無理のない金額でお楽しみください。</div>`;
+}
+function bindBank() {
+  const redo = () => {
+    const p = bankPrefs();
+    const b = $("#bankBudget");
+    if (b) p.budget = Math.max(0, Math.floor((+b.value || 0)));
+    p.ex = !!$("#bankEx")?.checked;
+    p.tri = !!$("#bankTri")?.checked;
+    p.excludeClosed = !!$("#bankClosed")?.checked;
+    p.useOdds = !!$("#bankUseOdds")?.checked;
+    bankSave(p);
+    const out = $("#bankResult");
+    if (out) out.innerHTML = bankResultHTML(p);
+  };
+  ["bankBudget"].forEach((id) => $("#" + id)?.addEventListener("input", redo));
+  ["bankEx", "bankTri", "bankClosed", "bankUseOdds"].forEach((id) => $("#" + id)?.addEventListener("change", redo));
+  $$("[data-bank-scope]").forEach((b) => b.addEventListener("click", () => {
+    const p = bankPrefs();
+    p.scope = b.dataset.bankScope;
+    bankSave(p);
+    $$("[data-bank-scope]").forEach((x) => x.classList.toggle("on", x === b));
+    redo();
+  }));
+}
+function bankReportBlock() {
+  const b = REPORT && (REPORT.bankroll || (REPORT.aggs && REPORT.aggs.bankroll));
+  if (!b || !b.scopes) return "";
+  const names = { all: "注目40", solid: "固い20", mixed: "混戦20" };
+  const rows = ["all", "solid", "mixed"].filter((k) => b.scopes[k]).map((k) => {
+    const a = b.scopes[k].alloc || {};
+    return `<tr><td>${names[k]}</td><td>${a.mode === "kelly" ? "オッズ使用" : "確率比例"}</td><td>${yen(a.stake)}</td><td>${yen(a.ret)}</td><td>${a.roi != null ? (a.roi * 100).toFixed(1) + "%" : "—"}</td></tr>`;
+  }).join("");
+  return `<h2 class="sec">資金配分どおりに買った場合</h2>
+    <div class="sub">予算${yen(b.budget)}・2連単上位3点＋3連単上位5点。オッズは各レースの締切5分前に取得した分（${b.odds_t5_races || 0}レース／別時刻${b.odds_other_races || 0}／未取得${b.odds_missing_races || 0}）。未取得があると確率比例配分です。仮想の成績で、的中を保証しません。</div>
+    <div class="card" style="padding:8px 10px;overflow-x:auto"><table class="plain">
+      <thead><tr><th>対象</th><th>配分</th><th>投資</th><th>払戻</th><th>回収率</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
 function parseRoute() {
   const h = location.hash || "#/";
   const race = h.match(/^#\/v\/(\d+)\/r\/(\d+)/);
@@ -768,6 +1016,7 @@ function parseRoute() {
   const hist = h.match(/^#\/history\/(\d{8})/);
   if (hist) return { tab: "history", view: "history-day", day: hist[1], seg: null };
   if (h.startsWith("#/history")) return { tab: "history", view: "history", seg: null };
+  if (h.startsWith("#/bank")) return { tab: "yoso", view: "list", seg: "bank" };
   if (h.startsWith("#/mixed") || h.startsWith("#/yoso/mixed")) return { tab: "yoso", view: "list", seg: "mixed" };
   if (h.startsWith("#/solid") || h.startsWith("#/yoso/solid")) return { tab: "yoso", view: "list", seg: "solid" };
   if (h.startsWith("#/close") || h.startsWith("#/deadline")) return { tab: "yoso", view: "list", seg: "close" };
@@ -808,8 +1057,10 @@ function route() {
   else if (r.tab === "report") html = viewReport();
   else if (r.view === "history-day") html = viewHistory(r.day);
   else if (r.tab === "history") html = viewHistory();
+  else if (r.seg === "bank") html = viewBank();
   else html = viewYoso(r.seg || "meet");
   main.innerHTML = html;
+  if (r.seg === "bank" && r.tab === "yoso" && r.view === "list") bindBank();
   window.scrollTo(0, 0);
 }
 
@@ -828,7 +1079,8 @@ async function loadAll(force) {
       loadJSON("data/today.json").then((d) => { TODAY = d; }).catch(() => { if (!TODAY) TODAY = null; }),
       loadJSON("data/report.json").then((d) => { REPORT = d; }).catch(() => { if (!REPORT) REPORT = null; }),
       loadJSON("data/history.json").then((d) => { HISTORY = d; }).catch(() => { if (!HISTORY) HISTORY = null; }),
-      loadJSON("data/meta.json").then((d) => { META = d; }).catch(() => {})
+      loadJSON("data/meta.json").then((d) => { META = d; }).catch(() => {}),
+      loadJSON("data/odds.json").then((d) => { ODDS = d; }).catch(() => { if (!ODDS) ODDS = null; })
     ];
     await Promise.all(jobs);
     lastFetch = Date.now();
@@ -893,7 +1145,7 @@ function bind() {
   $$("#segments button").forEach((b) => {
     b.addEventListener("click", () => {
       const seg = b.dataset.seg;
-      location.hash = seg === "meet" ? "#/" : (seg === "solid" ? "#/solid" : (seg === "mixed" ? "#/mixed" : "#/close"));
+      location.hash = seg === "meet" ? "#/" : (seg === "solid" ? "#/solid" : (seg === "mixed" ? "#/mixed" : (seg === "bank" ? "#/bank" : "#/close")));
     });
   });
   main.addEventListener("click", (e) => {

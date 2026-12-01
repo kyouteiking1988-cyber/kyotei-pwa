@@ -226,3 +226,36 @@ table.plain td{font-variant-numeric:tabular-nums}
 .pcts{display:flex;flex-direction:column;align-items:flex-end;min-width:70px;flex-shrink:0}
 .pcts .p2{font-size:11px;color:var(--muted);font-weight:700;width:auto}
 .p2line{margin-top:8px;font-size:14px;font-weight:700;display:flex;align-items:center;gap:6px}
+
+/* 資金配分 */
+.segments button.on[data-seg="bank"]{background:#14382c;color:#8af0c0}
+.bk-ctl input[type=number]{width:100%;background:var(--bg2);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:10px 12px;font-size:20px;font-weight:800;font-variant-numeric:tabular-nums}
+.bk-lab{font-size:12px;color:var(--muted);font-weight:800;letter-spacing:.08em;margin-bottom:4px}
+.bk-seg{display:flex;gap:6px}
+.bk-seg button{flex:1;min-height:40px;border:1px solid var(--line);border-radius:10px;background:var(--bg2);color:var(--muted);font-weight:800;font-size:14px}
+.bk-seg button.on{background:#14382c;border-color:#1e5a3e;color:#8af0c0}
+.bk-chk{display:flex;align-items:center;gap:8px;font-size:14px;margin:6px 0;color:var(--txt)}
+.bk-chk input{width:20px;height:20px}
+.bk-total .bk-big{display:flex;justify-content:space-between;align-items:baseline}
+.bk-total .bk-big b{font-size:28px;color:#8af0c0;font-variant-numeric:tabular-nums}
+.bk-kv{display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:6px;font-size:13px;color:var(--muted);align-items:baseline}
+.bk-kv b{color:var(--txt);font-size:15px;margin-right:8px;font-variant-numeric:tabular-nums}
+.bk-logic{font-size:12.5px;line-height:1.6;color:var(--muted);background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:0 0 10px}
+.bk-logic b{color:var(--txt)}
+.bk-logic code{font-size:11.5px;color:var(--gold);word-break:break-all}
+.bk-warn{font-size:12.5px;color:var(--warn);background:#3a2414;border:1px solid #6a3b18;border-radius:12px;padding:8px 12px;margin:0 0 10px}
+.bk-dl{text-align:right;font-size:13px;color:var(--muted);flex-shrink:0}
+.bk-odds{font-size:12px;margin:6px 0 2px;font-weight:700}
+.bk-odds.t5{color:#8af0c0}.bk-odds.prov,.bk-odds.late{color:var(--warn)}.bk-odds.none{color:var(--dim)}
+.bk-tbl{margin-top:6px}
+.bk-tbl td.num,.bk-tbl th{white-space:nowrap}
+.bk-tbl td.num{text-align:right;font-variant-numeric:tabular-nums}
+.bk-tbl td.amt{font-weight:800}
+.bk-tbl tr.zero td{color:var(--dim)}
+.bk-tbl .waku{width:20px;height:20px;font-size:12px}
+.bk-dash{color:var(--dim);margin:0 2px;font-size:12px}
+.bk-sum{margin-top:8px;font-size:13px;line-height:1.6}
+.bk-sum b{font-variant-numeric:tabular-nums}
+.bk-sum.dim{color:var(--dim)}
+.bk-card.closed{opacity:.5;filter:grayscale(.8)}
+.bk-note{font-size:11.5px;color:var(--dim);line-height:1.6;margin-top:14px}
