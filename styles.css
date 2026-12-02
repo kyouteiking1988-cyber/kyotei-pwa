@@ -259,3 +259,10 @@ table.plain td{font-variant-numeric:tabular-nums}
 .bk-sum.dim{color:var(--dim)}
 .bk-card.closed{opacity:.5;filter:grayscale(.8)}
 .bk-note{font-size:11.5px;color:var(--dim);line-height:1.6;margin-top:14px}
+
+/* レース詳細の公式結果 */
+.result-box{background:#143d2a;border-color:#1e5a3e;margin-top:10px}
+.result-box .title{font-size:18px}
+.res-marks{margin-top:6px;font-size:14px;font-weight:700}
+table.plain tr.tap{cursor:pointer}
+table.plain tr.tap:active{background:var(--card2)}

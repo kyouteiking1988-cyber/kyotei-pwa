@@ -469,6 +469,36 @@ function cmpBlock(r) {
   return `<h2 class="sec">朝予想と展示反映</h2>${predLine(m, "朝予想")}${predLine(e, "展示反映")}${changed}`;
 }
 
+function findRaceEval(jcd, rno) {
+  const id = String(jcd).padStart(2, "0");
+  const rn = String(rno);
+  const day = (REPORT && ((REPORT.aggs || REPORT).today || REPORT.today)) || (TODAY && TODAY.date);
+  const row = ((REPORT && REPORT.today_list) || []).find((x) => String(x.jcd).padStart(2, "0") === id && String(x.rno) === rn);
+  const focus = ((REPORT && REPORT.focus_rows) || []).find((x) => String(x.jcd).padStart(2, "0") === id && String(x.rno) === rn && (!day || !x.date || x.date === day));
+  return { row, focus };
+}
+function raceResultBlock(jcd, rno) {
+  const { row, focus } = findRaceEval(jcd, rno);
+  if (!row && !focus) return "";
+  const result = (focus && focus.result_123) || (row && row.result_123);
+  const kim = (focus && focus.kimarite) || "";
+  if (!result) {
+    return `<div class="card result-box"><div class="kicker">公式結果</div><div class="sub">まだ未確定です</div></div>`;
+  }
+  const honmeiHit = (focus && focus.used_honmei_hit != null && focus.used_honmei_hit !== "") ? focus.used_honmei_hit : (row && row.honmei_hit);
+  const exHit = (focus && focus.used_exacta_hit != null && focus.used_exacta_hit !== "") ? focus.used_exacta_hit : (row && row.exacta_hit);
+  const triHit = (focus && focus.used_trifecta_hit != null && focus.used_trifecta_hit !== "") ? focus.used_trifecta_hit : (row && row.trifecta_hit);
+  const pay = (focus && focus.result_123)
+    ? `<div class="sub">2連単 ${yen(focus.exacta_payout)}（${esc(focus.official_exacta || "-")}）　3連単 ${yen(focus.trifecta_payout)}（${esc(focus.official_trifecta || "-")}）</div>`
+    : "";
+  return `<div class="card result-box">
+    <div class="kicker">公式結果</div>
+    <div class="title">結果 ${esc(result)} ${esc(kim)}</div>
+    <div class="res-marks">本命 ${mark(honmeiHit)}　2連単TOP3 ${mark(exHit)}　3連単TOP5 ${mark(triHit)}</div>
+    ${pay}
+    <div class="sub"><a href="#/report">答え合わせを見る</a></div>
+  </div>`;
+}
 function viewRace(jcd, rno) {
   const v = findVenue(jcd);
   const r = findRace(jcd, rno);
@@ -503,6 +533,7 @@ function viewRace(jcd, rno) {
       <div class="badges">${badgeConf(r.confidence)}${badgeSource(r)}${badgeEntry(r)}</div>
     </div>
     ${deadlineHTML(r)}
+    ${raceResultBlock(jcd, rno)}
     ${entryInfo(r).changed ? entryDuo(r) : `<div class="gauge-wrap">
       ${gaugeSVG(r.stability, r.confidence)}
       <div class="txt"><div class="big">${esc(r.confidence === "堅い" ? "固い" : (r.confidence || ""))}</div>
@@ -590,7 +621,12 @@ function focusCard(r) {
     entryLines.push(`実際の進入 ${esc(r.actual_entry_order)}${match}`);
   }
   const entryHtml = entryLines.length ? `<div class="entry-line">${entryLines.join(" · ")}</div>` : "";
-  return `<article class="fcard ${kind}${entryChanged ? " shifted" : ""}">
+  const kindCls = kind === "solid" ? "b-hard" : "b-mix";
+  let badges = `<span class="badge ${kindCls}">${kindLabel}</span><span class="badge ${srcCls}">${esc(src)}</span>`;
+  if (entryChanged) badges += `<span class="badge b-shift">進入変化</span>`;
+  else if (hasExh && r.exh_entry_order) badges += `<span class="badge b-waku">枠なり</span>`;
+  const go = (r.jcd != null && r.rno != null) ? ` data-go="#/v/${String(r.jcd).padStart(2, "0")}/r/${r.rno}"` : "";
+  return `<article class="fcard tap ${kind}${entryChanged ? " shifted" : ""}"${go}>
     <div class="row">
       <div>
         <div class="title">${esc(r.venue)} ${r.rno}R</div>
@@ -667,15 +703,16 @@ function viewReport() {
   const todayRows = todayList.map((r) => {
     if (r.status === "evaluated") {
       const cls = r.honmei_hit ? "hit" : "miss";
-      return `<tr><td>${esc(r.venue)} ${r.rno}R</td><td>${r.honmei ?? "-"}</td><td>${esc(r.result_123 || "")}</td>
+      return `<tr class="tap" data-go="#/v/${String(r.jcd).padStart(2, "0")}/r/${r.rno}"><td>${esc(r.venue)} ${r.rno}R</td><td>${r.honmei ?? "-"}</td><td>${esc(r.result_123 || "")}</td>
         <td class="${cls}">${mark(r.honmei_hit)}</td><td>${mark(r.exacta_hit)}</td><td>${mark(r.trifecta_hit)}</td></tr>`;
     }
-    return `<tr><td>${esc(r.venue)} ${r.rno}R</td><td>${r.honmei ?? "-"}</td><td>${esc(r.result_123 || (r.status === "late" ? "締切後予測" : "未確定"))}</td>
+    const go = (r.jcd != null && r.rno != null) ? ` class="tap" data-go="#/v/${String(r.jcd).padStart(2, "0")}/r/${r.rno}"` : "";
+    return `<tr${go}><td>${esc(r.venue)} ${r.rno}R</td><td>${r.honmei ?? "-"}</td><td>${esc(r.result_123 || (r.status === "late" ? "締切後予測" : "未確定"))}</td>
       <td>—</td><td>—</td><td>—</td></tr>`;
   }).join("") || `<tr><td colspan="6">なし</td></tr>`;
 
   return `
-    <div class="sub" style="margin-bottom:10px">${esc(dateLabel(day))} 時点 · 締切前に予測したレースのみ集計</div>
+    <div class="sub" style="margin-bottom:10px">${esc(dateLabel(day))} 時点 · 締切前に予測したレースのみ集計 · <a href="report.html">成績ページを開く</a>（同じ集計です）</div>
     <h2 class="sec">7日 / 30日</h2>
     <div class="grid">${statCard(d7)}${statCard(d30)}</div>
     ${todayS && todayS.n ? `<h2 class="sec">当日（全レース）</h2><div class="grid">${statCard(todayS, "wide")}</div>` : ""}
@@ -1025,6 +1062,17 @@ function parseRoute() {
 }
 
 function route() {
+  try {
+    routeInner();
+  } catch (err) {
+    console.error(err);
+    const mainEl = document.getElementById("main");
+    if (mainEl) {
+      mainEl.innerHTML = `<div class="empty">表示に失敗しました。右上の「更新」を押してもう一度試してください。<div class="sub">${esc(err && err.message)}</div></div>`;
+    }
+  }
+}
+function routeInner() {
   const r = parseRoute();
   $$(".tabbar .tab").forEach((a) => a.classList.toggle("on", a.dataset.tab === r.tab));
   const segs = $("#segments");
