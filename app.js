@@ -567,7 +567,7 @@ function statCard(s, extra = "") {
     <div class="k">${esc(s.label || "")}</div>
     <div class="n">n=${s.n ?? 0}</div>
     <div class="v">${pct(s.honmei)}</div>
-    <div class="s">本命的中<br>2着本命 ${pct(s.place2)}<br>2連単TOP3 ${pct(s.exacta)}<br>3連単TOP5 ${pct(s.trifecta)}<br>回収率 ${retPct(s.roi)}</div>
+    <div class="s">本命的中<br><b>3連単TOP5 ${pct(s.trifecta)}・3連単回収率 ${retPct(s.tri_roi)}</b><br>2着本命 ${pct(s.place2)}<br>2連単TOP3 ${pct(s.exacta)}<br>回収率(2連単+3連単) ${retPct(s.roi)}</div>
   </div>`;
 }
 
@@ -805,9 +805,11 @@ const BANK_UNIT = 100;
 let ODDS = null;
 
 function bankPrefs() {
-  const d = { budget: 10000, scope: "all", ex: true, tri: true, excludeClosed: true, useOdds: true };
+  // v36〜: 既定は3連単のみ（ユーザーは3連単しか買わない）。古い保存値（pv<2）は券種だけ3連単のみに移行する
+  const d = { budget: 10000, scope: "all", ex: false, tri: true, excludeClosed: true, useOdds: true, pv: 2 };
   try {
     const s = JSON.parse(localStorage.getItem(BANK_KEY) || "{}");
+    if (!s.pv || s.pv < 2) { s.ex = false; s.tri = true; s.pv = 2; }
     return Object.assign(d, s);
   } catch (e) { return d; }
 }
@@ -1038,9 +1040,14 @@ function bankReportBlock() {
     return `<tr><td>${names[k]}</td><td>${a.mode === "kelly" ? "オッズ使用" : "確率比例"}</td><td>${yen(a.stake)}</td><td>${yen(a.ret)}</td><td>${a.roi != null ? (a.roi * 100).toFixed(1) + "%" : "—"}</td></tr>`;
   }).join("");
   return `<h2 class="sec">資金配分どおりに買った場合</h2>
-    <div class="sub">予算${yen(b.budget)}・2連単上位3点＋3連単上位5点。オッズは各レースの締切5分前に取得した分（${b.odds_t5_races || 0}レース／別時刻${b.odds_other_races || 0}／未取得${b.odds_missing_races || 0}）。未取得があると確率比例配分です。仮想の成績で、的中を保証しません。</div>
+    <div class="sub">予算${yen(b.budget)}・${b.kinds === "trifecta" ? "3連単上位5点のみ" : "2連単上位3点＋3連単上位5点"}。オッズは各レースの締切5分前に取得した分（${b.odds_t5_races || 0}レース／別時刻${b.odds_other_races || 0}／未取得${b.odds_missing_races || 0}）。未取得があると確率比例配分です。仮想の成績で、的中を保証しません。</div>
     <div class="card" style="padding:8px 10px;overflow-x:auto"><table class="plain">
-      <thead><tr><th>対象</th><th>配分</th><th>投資</th><th>払戻</th><th>回収率</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      <thead><tr><th>対象</th><th>配分</th><th>投資</th><th>払戻</th><th>回収率</th></tr></thead><tbody>${rows}</tbody></table></div>${bankBothRef(b)}`;
+}
+function bankBothRef(b) {
+  const a = (((b.scopes_both || {}).all) || {}).alloc;
+  if (!a || a.roi == null) return "";
+  return `<div class="sub">参考（従来の2連単＋3連単・注目40）：投資${yen(a.stake)}・払戻${yen(a.ret)}・回収率${(a.roi * 100).toFixed(1)}%</div>`;
 }
 
 function parseRoute() {
