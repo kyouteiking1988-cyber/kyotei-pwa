@@ -158,9 +158,10 @@ function venueSale(v, now = Date.now()) {
   const list = venueRaceList(v);
   const upcoming = list
     .map((r) => ({ r, ts: r.deadline_dt ? Date.parse(r.deadline_dt) : NaN }))
-    .filter((x) => Number.isFinite(x.ts) && x.ts > now)
+    .filter((x) => !x.r.cancelled && Number.isFinite(x.ts) && x.ts > now)
     .sort((a, b) => a.ts - b.ts);
   if (!upcoming.length) {
+    if (v?.cancellation) return { done: true, label: v.cancellation, deadline_dt: "", cancelled: true };
     return { done: true, label: list.length ? "発売終了" : "― ―", deadline_dt: "" };
   }
   const n = upcoming[0].r;
@@ -204,6 +205,7 @@ function lookupFocus(ref) {
 
 function deadlineInfo(r) {
   const close = r?.close || "-";
+  if (r?.cancelled) return { close, text: r.cancelled, state: "done", remainMs: null };
   const ts = r?.deadline_dt ? Date.parse(r.deadline_dt) : NaN;
   if (!Number.isFinite(ts)) {
     return { close, text: "", state: "unknown", remainMs: null };
@@ -222,6 +224,9 @@ function deadlineInfo(r) {
 
 function deadlineHTML(r) {
   const d = deadlineInfo(r);
+  if (r?.cancelled) {
+    return `<div class="deadline"><span class="when">当初締切 ${esc(d.close)}</span><span class="clock done">${esc(r.cancelled)}</span></div>`;
+  }
   return `<div class="deadline" data-deadline="${esc(r?.deadline_dt || "")}">
     <span class="when">締切 ${esc(d.close)}</span>
     ${d.text ? `<span class="clock ${d.state}">${esc(d.text)}</span>` : ""}
@@ -368,7 +373,8 @@ function viewVenue(jcd) {
     <div class="venue-head">
       <div class="title">${esc(v.name)} ${night ? '<span class="moon">夜</span>' : ""}</div>
       <div class="sub">${gradeBadge(v.grade)} ${esc(v.day_label || "")} · ${esc(v.session || "")} · ${esc(v.title || "")}</div>
-      <div class="sub">${sale.done ? "発売終了" : ("次 " + sale.label)}</div>
+      <div class="sub">${sale.cancelled ? esc(sale.label) : sale.done ? "発売終了" : ("次 " + sale.label)}</div>
+      ${v.cancellation && !sale.cancelled ? `<div class="sub">${esc(v.cancellation)}</div>` : ""}
     </div>
     ${races.map((r) => raceCard(r)).join("") || "<div class='empty'>レースがありません</div>"}`;
 }
@@ -907,8 +913,8 @@ function bankChips(label) {
 function bankCompute(prefs, now) {
   const budget = Math.max(0, Math.floor((+prefs.budget || 0) / BANK_UNIT) * BANK_UNIT);
   const all = bankRaces(prefs.scope);
-  const isClosed = (r) => { const t = Date.parse(r.deadline_dt || ""); return Number.isFinite(t) && t <= now; };
-  const live = prefs.excludeClosed ? all.filter((x) => !isClosed(x.r)) : all;
+  const isClosed = (r) => { if (r.cancelled) return true; const t = Date.parse(r.deadline_dt || ""); return Number.isFinite(t) && t <= now; };
+  const live = all.filter((x) => !x.r.cancelled && (!prefs.excludeClosed || !isClosed(x.r)));
   const items = live.map((x) => ({
     race: x.r, klass: x.klass, key: `${x.r.jcd}-${x.r.rno}`,
     bets: bankBets(x.r, prefs.ex, prefs.tri),
@@ -969,8 +975,8 @@ function bankResultHTML(prefs) {
   const oddsNote = c.mode === "kelly" && nProv
     ? `<div class="bk-warn">${nProv}レースは、締切5分前より前なので暫定オッズ（最新取得分）で計算しています。各レースの締切5分前に取得したオッズに自動で切り替わります。</div>` : "";
   const closedNote = prefs.excludeClosed
-    ? (c.closedItems.length ? `締切済み${c.closedItems.length}レースは除外し、残り${c.items.length}レースに予算を再配分しています。` : "締切済みのレースはまだありません。")
-    : "締切済みも含めて配分しています（グレー表示）。";
+    ? (c.closedItems.length ? `${c.closedItems.some((x) => x.r.cancelled) ? "締切済み・中止" : "締切済み"}${c.closedItems.length}レースは除外し、残り${c.items.length}レースに予算を再配分しています。` : "締切済みのレースはまだありません。")
+    : "締切済みも含めて配分しています（グレー表示）。中止レースは除外します。";
   const unused = c.budget - total;
   const head = `<div class="card bk-total">
     <div class="bk-big"><span>合計投資額</span><b>${total.toLocaleString("ja-JP")}円</b></div>
